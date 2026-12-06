@@ -5,8 +5,12 @@ Run locally with::
     shiny run --reload app.py
 """
 
+import base64
+import json
 import os
 import re
+import urllib.error
+import urllib.request
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +42,7 @@ ASSET_STORE = AssetStore(ASSET_DIR)
 STORAGE_MODE = os.getenv("FIGFORGE_STORAGE_MODE", "portable").strip().lower()
 if STORAGE_MODE not in {"portable", "local"}:
     raise RuntimeError("FIGFORGE_STORAGE_MODE must be 'portable' or 'local'")
+HARDMOUSE_URL = os.getenv("HARDMOUSE_URL", "http://hardmouse:3000")
 LOCAL_PERSISTENCE = STORAGE_MODE == "local"
 PROJECT_STORE = ProjectStore(DATA_DIR / "figforge.db") if LOCAL_PERSISTENCE else None
 
@@ -566,6 +571,11 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
                     "Download PNG image",
                     class_="wide-button wide-button--accent export-download-button",
                 ),
+                ui.input_action_button(
+                    "send_to_hardmouse",
+                    "Send to HardMouse (gel record)",
+                    class_="wide-button export-download-button",
+                ),
                 title="Export Figure",
                 easy_close=True,
                 footer=ui.modal_button("Close"),
@@ -645,6 +655,64 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
             },
         )
         ui.notification_show("Portable project opened", type="message", duration=4)
+
+    @reactive.effect
+    @reactive.event(input.send_to_hardmouse, ignore_none=True)
+    def send_to_hardmouse() -> None:
+        """Hand the gel figure and its lane labels to HardMouse as a gel record."""
+        state = canvas_state()
+        if not state.images:
+            ui.notification_show("Attach an image first.", type="error", duration=4)
+            return
+        with tempfile.TemporaryDirectory(prefix="figforge-hardmouse-") as temporary:
+            destination = Path(temporary) / "figure.png"
+            try:
+                write_figure_export(
+                    state, assets(), ASSET_STORE, destination,
+                    output_format="png", dpi=300, trim_to_content=True,
+                )
+            except FigureExportError as exc:
+                ui.notification_show(str(exc), type="error", duration=6)
+                return
+            image = destination.read_bytes()
+        rows = []
+        for row in state.label_rows:
+            cells = []
+            for cell in row.cells:
+                source = cell
+                if cell.merged_into is not None and 0 <= cell.merged_into < len(row.cells):
+                    source = row.cells[cell.merged_into]
+                cells.append(source.text or "")
+            rows.append({"name": row.name, "cells": cells})
+        headers = {"Content-Type": "application/json"}
+        conn = session.http_conn
+        user = conn.headers.get("x-lab-user") if conn is not None else None
+        if user:
+            headers["x-lab-user"] = user
+        payload = json.dumps({
+            "title": project_name(),
+            "imageBase64": base64.b64encode(image).decode("ascii"),
+            "imageType": "image/png",
+            "labelRows": rows,
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            HARDMOUSE_URL.rstrip("/") + "/api/gels/intake", data=payload, headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            ui.notification_show(f"HardMouse could not be reached: {exc}", type="error", duration=8)
+            return
+        host = (conn.headers.get("host", "localhost") if conn is not None else "localhost").split(":")[0]
+        link = f"http://{host}:8081/?view=gels"
+        ui.notification_show(
+            ui.HTML(
+                f"Sent to HardMouse with {result.get('lanes', 0)} lane(s). "
+                f'<a href="{link}" target="_blank">Open Gels in HardMouse</a>'
+            ),
+            type="message", duration=15,
+        )
 
     @output
     @render.text
