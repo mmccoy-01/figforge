@@ -1641,3 +1641,6 @@ select:disabled {
     padding-bottom: 12px;
   }
 }
+
+.header-home-link { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; height: 32px; margin-right: 6px; border-radius: 6px; color: rgba(255,255,255,.75); font-size: 13px; text-decoration: none; }
+.header-home-link:hover { color: #c6fff4; background: rgba(255,255,255,.08); }

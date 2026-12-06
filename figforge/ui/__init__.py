@@ -40,6 +40,8 @@ def build_app_ui():
                     class_="brand-lockup",
                 ),
                 ui.tags.div(
+                    ui.tags.a(ui.HTML('<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg><span>Home</span>'), id="home-link", href="#", class_="header-home-link", title="Back to the Laboratory Workspace home"),
+                    ui.tags.script("document.getElementById('home-link').href=location.protocol+'//'+location.hostname+':8080/';"),
                     _header_button("Save", "save_project", primary=True),
                     _header_button("New", "new_project"),
                     _header_button("Export", "export_figure"),
