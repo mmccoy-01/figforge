@@ -23,6 +23,7 @@ from figforge.export import (
     export_figure as write_figure_export,
     figure_export_size,
 )
+from figforge.hardmouse import label_rows_for_image, single_image_state
 from figforge.models import CanvasState
 from figforge.persistence import (
     ProjectBundleError,
@@ -120,7 +121,7 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
                     ui.tags.span(
                         ui.tags.span(asset.filename, class_="asset-card-name"),
                         ui.tags.span(
-                            f"{asset.width} × {asset.height} px",
+                            f"{asset.width} × {asset.height} px" + (lambda r: f" · brightness {r[0]:g}–{r[1]:g} shown as black–white" if r else "")(ASSET_STORE.display_range(asset)),
                             class_="asset-card-meta",
                         ),
                         class_="asset-card-copy",
@@ -311,12 +312,18 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         if not uploaded_files:
             return
 
+        shared_range = None
+        if input.common_scale():
+            ranges = [r for r in (ASSET_STORE.measure_range(Path(u["datapath"])) for u in uploaded_files) if r]
+            if len(ranges) > 1:
+                shared_range = (min(r[0] for r in ranges), max(r[1] for r in ranges))
         imported = []
         for uploaded in uploaded_files:
             try:
                 record = ASSET_STORE.import_upload(
                     Path(uploaded["datapath"]),
                     original_filename=uploaded["name"],
+                    display_range=shared_range,
                 )
             except AssetValidationError as exc:
                 ui.notification_show(str(exc), type="error", duration=6)
@@ -492,8 +499,8 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         await session.send_custom_message(
             "figforge:save-status",
             {
-                "label": "Saved" if LOCAL_PERSISTENCE else "Session draft",
-                "state": "saved",
+                "label": "Saved" if LOCAL_PERSISTENCE else "Not saved on the server",
+                "state": "saved" if LOCAL_PERSISTENCE else "editing",
             },
         )
 
@@ -504,14 +511,14 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         await session.send_custom_message(
             "figforge:save-status",
             {
-                "label": "Saved" if LOCAL_PERSISTENCE else "Session draft",
-                "state": "saved",
+                "label": "Saved" if LOCAL_PERSISTENCE else "Not saved on the server",
+                "state": "saved" if LOCAL_PERSISTENCE else "editing",
             },
         )
         ui.notification_show(
             "Project saved locally"
             if LOCAL_PERSISTENCE
-            else "Session draft saved. Download the project for a durable copy.",
+            else "Kept in this browser only; nothing is stored on the server. Use Download project to keep a copy (it goes to this browser\u2019s download folder).",
             type="message",
             duration=5 if not LOCAL_PERSISTENCE else 3,
         )
@@ -656,44 +663,97 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         )
         ui.notification_show("Portable project opened", type="message", duration=4)
 
-    @reactive.effect
-    @reactive.event(input.send_to_hardmouse, ignore_none=True)
-    def send_to_hardmouse() -> None:
-        """Hand the gel figure and its lane labels to HardMouse as a gel record."""
+    hm_pending = reactive.value(None)
+
+    def prepare_hand_off(image_id: str) -> None:
+        """Export one image with its own labels and show exactly what will be sent."""
         state = canvas_state()
-        if not state.images:
-            ui.notification_show("Attach an image first.", type="error", duration=4)
+        try:
+            only = single_image_state(state, image_id)
+        except ValueError as exc:
+            ui.notification_show(str(exc), type="error", duration=6)
             return
+        hand_off = label_rows_for_image(state, image_id)
         with tempfile.TemporaryDirectory(prefix="figforge-hardmouse-") as temporary:
             destination = Path(temporary) / "figure.png"
             try:
                 write_figure_export(
-                    state, assets(), ASSET_STORE, destination,
+                    only, assets(), ASSET_STORE, destination,
                     output_format="png", dpi=300, trim_to_content=True,
                 )
             except FigureExportError as exc:
                 ui.notification_show(str(exc), type="error", duration=6)
                 return
             image = destination.read_bytes()
-        rows = []
-        for row in state.label_rows:
-            cells = []
-            for cell in row.cells:
-                source = cell
-                if cell.merged_into is not None and 0 <= cell.merged_into < len(row.cells):
-                    source = row.cells[cell.merged_into]
-                cells.append(source.text or "")
-            rows.append({"name": row.name, "cells": cells})
+        filename = only.images[0].filename
+        title = project_name() if len(state.images) == 1 else f"{project_name()} – {filename}"
+        hm_pending.set({"image": image, "title": title, "image_id": image_id, "rows": hand_off.rows, "lanes": hand_off.lanes})
+        header = ui.tags.tr(ui.tags.th("Lane"), *[ui.tags.th(row["name"]) for row in hand_off.rows])
+        body = [
+            ui.tags.tr(ui.tags.td(str(lane + 1)), *[ui.tags.td(row["cells"][lane] if lane < len(row["cells"]) else "") for row in hand_off.rows])
+            for lane in range(hand_off.lanes)
+        ]
+        ui.modal_show(
+            ui.modal(
+                ui.p(f"This will create one gel record in HardMouse from “{filename}” with {hand_off.lanes} lane(s). "
+                     "Nothing is sent until you confirm, and only this image and its own label rows are included."),
+                *([ui.tags.ul(*[ui.tags.li(n) for n in hand_off.notes])] if hand_off.notes else []),
+                ui.div(ui.tags.table(ui.tags.thead(header), ui.tags.tbody(*body), class_="hm-preview-table"), style="max-height:50vh;overflow:auto"),
+                title="Send this gel to HardMouse?",
+                footer=ui.TagList(ui.modal_button("Cancel"), ui.input_action_button("hm_confirm", "Send these lanes", class_="btn-primary")),
+                size="l",
+                easy_close=True,
+            )
+        )
+
+    @reactive.effect
+    @reactive.event(input.send_to_hardmouse, ignore_none=True)
+    def send_to_hardmouse() -> None:
+        """Start a hand-off of ONE gel image and its lane labels to HardMouse."""
+        state = canvas_state()
+        if not state.images:
+            ui.notification_show("Attach an image first.", type="error", duration=4)
+            return
+        if len(state.images) == 1:
+            prepare_hand_off(state.images[0].image_id)
+            return
+        ui.modal_show(
+            ui.modal(
+                ui.p("A gel record comes from one image and its own lane labels. Choose which image to send; send the others separately."),
+                ui.input_radio_buttons("hm_image", "Image", {image.image_id: image.filename for image in state.images}),
+                title="Which gel image?",
+                footer=ui.TagList(ui.modal_button("Cancel"), ui.input_action_button("hm_continue", "Preview", class_="btn-primary")),
+                easy_close=True,
+            )
+        )
+
+    @reactive.effect
+    @reactive.event(input.hm_continue, ignore_none=True)
+    def hm_continue() -> None:
+        image_id = input.hm_image()
+        ui.modal_remove()
+        if image_id:
+            prepare_hand_off(str(image_id))
+
+    @reactive.effect
+    @reactive.event(input.hm_confirm, ignore_none=True)
+    def hm_confirm() -> None:
+        pending = hm_pending()
+        ui.modal_remove()
+        if not pending:
+            return
+        hm_pending.set(None)
         headers = {"Content-Type": "application/json"}
         conn = session.http_conn
         user = conn.headers.get("x-lab-user") if conn is not None else None
         if user:
             headers["x-lab-user"] = user
         payload = json.dumps({
-            "title": project_name(),
-            "imageBase64": base64.b64encode(image).decode("ascii"),
+            "title": pending["title"],
+            "imageBase64": base64.b64encode(pending["image"]).decode("ascii"),
             "imageType": "image/png",
-            "labelRows": rows,
+            "sourceImageId": pending["image_id"],
+            "labelRows": [{"name": r["name"], "cells": r["cells"]} for r in pending["rows"]],
         }).encode("utf-8")
         request = urllib.request.Request(
             HARDMOUSE_URL.rstrip("/") + "/api/gels/intake", data=payload, headers=headers, method="POST"
@@ -701,6 +761,13 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8")).get("error") or exc.reason
+            except (ValueError, OSError):
+                detail = exc.reason
+            ui.notification_show(f"HardMouse did not accept the gel: {detail}", type="error", duration=10)
+            return
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             ui.notification_show(f"HardMouse could not be reached: {exc}", type="error", duration=8)
             return
@@ -771,8 +838,13 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
             yield bundle.read_bytes()
 
 
+def app_ui(request):
+    """The page is built per request so recovery drafts in the browser can be kept per signed-in person."""
+    return build_app_ui(request.headers.get("x-lab-user", ""))
+
+
 app = App(
-    build_app_ui(),
+    app_ui,
     server,
     static_assets={
         "/static": APP_DIR / "figforge" / "static",

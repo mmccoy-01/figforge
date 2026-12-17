@@ -68,3 +68,28 @@ def test_16_bit_tiff_keeps_source_and_creates_png_preview(tmp_path: Path) -> Non
         assert rendered.format == "PNG"
         assert rendered.size == image.size
         assert rendered.getextrema()[0] < rendered.getextrema()[1]
+
+
+def test_16_bit_previews_record_their_range_and_can_share_one(tmp_path):
+    from PIL import Image
+
+    from figforge.assets import AssetStore
+
+    def tiff(name, low, high):
+        path = tmp_path / name
+        img = Image.new("I;16", (2, 2))
+        img.putdata([low, 500, 500, high])
+        img.save(path)
+        return path
+
+    store = AssetStore(tmp_path / "assets")
+    a, b = tiff("a.tif", 0, 1000), tiff("b.tif", 200, 60000)
+    own_a = store.import_upload(a, original_filename="a.tif")
+    own_b = store.import_upload(b, original_filename="b.tif")
+    assert store.display_range(own_a) == (0.0, 1000.0) and store.display_range(own_b) == (200.0, 60000.0)
+    pixel = lambda rec: Image.open(store.root / str(rec.preview_filename)).convert("L").getpixel((1, 0))
+    assert pixel(own_a) != pixel(own_b)        # the same original value 500 looks different on its own scale
+    shared = (0.0, 60000.0)
+    s_a = store.import_upload(a, original_filename="a.tif", display_range=shared)
+    s_b = store.import_upload(b, original_filename="b.tif", display_range=shared)
+    assert pixel(s_a) == pixel(s_b) and store.display_range(s_a) == shared

@@ -69,6 +69,11 @@ def _asset_panel():
             class_="field-group",
         ),
         ui.tags.div(
+            ui.input_checkbox("common_scale", "Show 16-bit images uploaded together on one shared brightness scale", False),
+            ui.tags.div("A 16-bit image is normally stretched to its own darkest and brightest values, so the same original value can look different from image to image. Tick this before uploading images you want to compare.", class_="asset-card-meta"),
+            class_="field-group",
+        ),
+        ui.tags.div(
             ui.tags.div("Images", class_="section-label"),
             ui.output_ui("asset_list"),
             class_="asset-list-region",

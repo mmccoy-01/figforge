@@ -7,14 +7,15 @@ from shiny import ui
 from .upload_label import upload_label_panel
 
 
-def build_app_ui():
-    """Build the top-level FigForge application shell."""
+def build_app_ui(user: str = ""):
+    """Build the top-level FigForge application shell. `user` is the signed-in person; it scopes browser recovery drafts."""
 
     css_path = Path(__file__).resolve().parents[1] / "static" / "css" / "app.css"
 
     return ui.page_fillable(
         ui.tags.head(
             ui.tags.title("FigForge"),
+            ui.tags.meta(name="figforge-user", content=user),
             ui.tags.link(
                 rel="icon",
                 type="image/png",

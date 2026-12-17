@@ -10,7 +10,9 @@
 
   const DATABASE_NAME = "figforge-browser-recovery";
   const DATABASE_VERSION = 1;
-  const ACTIVE_DRAFT_KEY = "active";
+  // Drafts are kept per signed-in person: on a shared browser, one person is never offered another person’s work.
+  const USER = document.querySelector("meta[name=figforge-user]")?.content || "";
+  const ACTIVE_DRAFT_KEY = `active:${USER || "local"}`;
   const SAVE_DELAY_MS = 350;
 
   function requiredAssetIds(state) {
@@ -86,6 +88,7 @@
         state: structuredClone(state),
         assets: Array.from(this.assets.values(), (asset) => ({ ...asset })),
         updated_at: new Date().toISOString(),
+        user: USER,
       };
       window.clearTimeout(this.saveTimer);
       this.saveTimer = window.setTimeout(() => this.flushDraft(), SAVE_DELAY_MS);
@@ -154,7 +157,7 @@
     async showAvailableDraft() {
       try {
         const draft = await this.getDraft();
-        if (!draft?.state || (!draft.state.images?.length && !draft.state.template_frame)) return;
+        if (!draft?.state || (draft.user ?? USER) !== USER || (!draft.state.images?.length && !draft.state.template_frame)) return;
         this.restoreDraft = draft;
         const banner = document.getElementById("browser_recovery_banner");
         const description = document.getElementById("browser_recovery_description");
@@ -248,10 +251,11 @@
       this.assets.clear();
       this.cachedAssetIds.clear();
       try {
-        await Promise.all([
-          this.withStore("drafts", "readwrite", (store) => store.clear()),
-          this.withStore("assets", "readwrite", (store) => store.clear()),
-        ]);
+        // only this person’s draft and its source images; other people’s drafts on this browser are left alone
+        const own = await this.getDraft().catch(() => null);
+        const ids = requiredAssetIds(own?.state);
+        await this.withStore("drafts", "readwrite", (store) => store.delete(ACTIVE_DRAFT_KEY));
+        await this.withStore("assets", "readwrite", (store) => { ids.forEach((id) => store.delete(id)); });
       } catch (error) {
         this.setStatus("Could not clear browser recovery", "error");
         return;
